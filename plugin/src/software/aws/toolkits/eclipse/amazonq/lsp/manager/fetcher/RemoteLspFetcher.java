@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -155,6 +156,9 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean hasValidCache(final List<Content> contents, final Path cacheDirectory) {
         boolean result = contents.stream().allMatch(content -> {
+            if (!isSingleFileName(content.filename())) {
+                return false;
+            }
             Path filePath = Paths.get(cacheDirectory.toString(), content.filename());
             return Files.exists(filePath) && ArtifactUtils.validateHash(filePath, content.hashes(), false);
         });
@@ -215,7 +219,25 @@ public final class RemoteLspFetcher implements LspFetcher {
     }
 
     private boolean isCompatibleVersion(final ManifestArtifactVersion version) {
-        return versionRange.containsVersion(ArtifactUtils.parseVersion(version.serverVersion())) && !version.isDelisted();
+        return isSingleFileName(version.serverVersion())
+                && versionRange.containsVersion(ArtifactUtils.parseVersion(version.serverVersion())) && !version.isDelisted();
+    }
+
+    /*
+     * Server versions and content file names from the manifest are used as the name of a
+     * folder or file in the download location, so each must be exactly one path segment
+     */
+    private static boolean isSingleFileName(final String name) {
+        if (name == null || name.isBlank() || name.equals(".") || name.equals("..")) {
+            return false;
+        }
+        try {
+            var path = Paths.get(name);
+            return !path.isAbsolute() && path.getRoot() == null && path.getNameCount() == 1
+                    && path.getFileName().toString().equals(name);
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 
     private Optional<Target> resolveTarget(final Optional<ManifestArtifactVersion> targetVersion, final PluginPlatform platform,
@@ -238,6 +260,9 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean downloadContentFromRemote(final Content content, final Path downloadDirectory) {
         try {
+            if (!isSingleFileName(content.filename())) {
+                throw new AmazonQPluginException("Unexpected file name for remote LSP artifact: " + content.filename());
+            }
             Files.createDirectories(downloadDirectory);
             var destinationFile = downloadDirectory.resolve(content.filename());
 
