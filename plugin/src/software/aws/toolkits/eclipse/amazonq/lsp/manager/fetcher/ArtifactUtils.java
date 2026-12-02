@@ -31,7 +31,7 @@ public final class ArtifactUtils {
         try (var zipFile = new ZipFile(zipFilePath.toFile())) {
             for (Enumeration<? extends ZipEntry> entries = zipFile.entries(); entries.hasMoreElements();) {
                 var entry = entries.nextElement();
-                var entryPath = destination.resolve(entry.getName());
+                var entryPath = resolveZipEntry(destination, entry);
                 if (entry.isDirectory()) {
                     Files.createDirectories(entryPath);
                 } else {
@@ -43,6 +43,19 @@ public final class ArtifactUtils {
                 }
             }
         }
+    }
+
+    /*
+     * Returns the location of a zip entry, which must be inside the destination folder.
+     * Only a directory entry may be the destination folder itself.
+     */
+    public static Path resolveZipEntry(final Path destination, final ZipEntry entry) throws IOException {
+        var destinationPath = destination.toAbsolutePath().normalize();
+        var entryPath = destinationPath.resolve(entry.getName()).normalize();
+        if (!entryPath.startsWith(destinationPath) || (!entry.isDirectory() && entryPath.equals(destinationPath))) {
+            throw new IOException("Zip entry is not located inside the destination folder: " + entry.getName());
+        }
+        return entryPath;
     }
 
     public static void copyDirectory(final Path source, final Path target) throws IOException {
@@ -143,8 +156,8 @@ public final class ArtifactUtils {
             try (var zip = new ZipFile(zipFile.toFile())) {
                 // iterate over zip contents in parallel for improved performance
                 zip.stream().parallel().forEach(entry -> {
-                    Path entryPath = unzippedFolder.resolve(entry.getName());
                     try {
+                        Path entryPath = resolveZipEntry(unzippedFolder, entry);
                         // if the entry is a directory, create the directory in the destination folder if not present
                         if (entry.isDirectory()) {
                             Files.createDirectories(entryPath);
