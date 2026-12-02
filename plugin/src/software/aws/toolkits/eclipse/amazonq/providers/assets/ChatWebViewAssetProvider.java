@@ -8,7 +8,10 @@ import java.awt.datatransfer.StringSelection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 import org.eclipse.swt.browser.Browser;
 import org.eclipse.swt.browser.BrowserFunction;
@@ -30,12 +33,16 @@ import software.aws.toolkits.eclipse.amazonq.views.ViewCommandParser;
 
 public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
 
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int SCRIPT_NONCE_BYTES = 32;
+
     private WebviewAssetServer webviewAssetServer;
     private final ChatTheme chatTheme;
     private final ViewCommandParser commandParser;
     private final ViewActionHandler actionHandler;
     private final ChatCommunicationManager chatCommunicationManager;
-    private Optional<String> content;
+    // Produces the page for a given script nonce, so that each page set into a browser gets a new one.
+    private Optional<UnaryOperator<String>> content;
 
     public ChatWebViewAssetProvider() {
         chatTheme = new ChatTheme();
@@ -58,7 +65,7 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
 
     @Override
     public void setContent(final Browser browser) {
-        browser.setText(content.get());
+        browser.setText(content.get().apply(createScriptNonce()));
     }
 
     @Override
@@ -92,7 +99,7 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
         };
     }
 
-    private Optional<String> resolveContent() {
+    private Optional<UnaryOperator<String>> resolveContent() {
         var chatAsset = resolveJsPath();
         if (!chatAsset.isPresent()) {
             return Optional.empty();
@@ -101,9 +108,10 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
         String chatJsPath = chatAsset.get();
         String themeVariables = chatTheme.getThemeVariables();
         String webkitWorkarounds = getWebkitProgressWorkaround();
-        String eclipseWebkitScript = getEclipseWebkitScript();
+        String clientConfiguration = ChatClientConfiguration.load(
+                Activator.getPluginStore(), DeprecationAcknowledgmentStore.getInstance()).toJavaScript();
 
-        return Optional.of(String.format("""
+        return Optional.of(scriptNonce -> String.format("""
                 <!DOCTYPE html>
                 <html lang="en">
                 <head>
@@ -111,7 +119,7 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
                     <meta name="viewport" content="width=device-width, initial-scale=1.0">
                     <meta
                         http-equiv="Content-Security-Policy"
-                        content="default-src 'none'; script-src %s 'unsafe-inline'; style-src %s 'unsafe-inline';
+                        content="default-src 'none'; script-src %s 'nonce-%s'; style-src %s 'unsafe-inline';
                         img-src 'self' data:; object-src 'none'; base-uri 'none'; connect-src swt:;"
                     >
                     <title>Amazon Q Chat</title>
@@ -141,7 +149,8 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
                     %s
                 </body>
                 </html>
-                """, chatJsPath, chatJsPath, themeVariables, webkitWorkarounds, eclipseWebkitScript, generateJS(chatJsPath)));
+                """, chatJsPath, scriptNonce, chatJsPath, themeVariables, webkitWorkarounds, getEclipseWebkitScript(scriptNonce),
+                generateJS(chatJsPath, clientConfiguration, scriptNonce)));
     }
 
     /**
@@ -178,20 +187,30 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
      * that can potentially cause rendering issues with Webkit on Mac
      * @return
      */
-    private String getEclipseWebkitScript() {
+    private String getEclipseWebkitScript(final String scriptNonce) {
         PluginPlatform platform = PluginUtils.getPlatform();
         if (platform != PluginPlatform.WINDOWS) {
-            return "<script>document.body.classList.add('eclipse-swt-webkit');</script>";
+            return String.format("<script nonce=\"%s\">document.currentScript.removeAttribute('nonce');"
+                    + "document.body.classList.add('eclipse-swt-webkit');</script>", scriptNonce);
         }
         return "";
     }
 
-    private String generateJS(final String jsEntrypoint) {
-        var clientConfiguration = ChatClientConfiguration.load(
-                Activator.getPluginStore(), DeprecationAcknowledgmentStore.getInstance());
+    /**
+     * Creates a value that is unique to one page.
+     */
+    private static String createScriptNonce() {
+        byte[] bytes = new byte[SCRIPT_NONCE_BYTES];
+        SECURE_RANDOM.nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    private String generateJS(final String jsEntrypoint, final String clientConfiguration, final String scriptNonce) {
         return String.format("""
                 <script type="text/javascript" charset="UTF-8" src="%s" defer></script>
-                <script type="text/javascript">
+                <script type="text/javascript" nonce="%s">
+                    // The nonce is only needed to start this script.
+                    document.currentScript.removeAttribute('nonce');
                     %s
                     const init = () => {
                         waitForFunction('ideCommand')
@@ -220,7 +239,7 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
                     window.addEventListener('load', init);
                     %s
                 </script>
-                """, jsEntrypoint, getWaitFunction(), clientConfiguration.toJavaScript(), getInputFunctions());
+                """, jsEntrypoint, scriptNonce, getWaitFunction(), clientConfiguration, getInputFunctions());
     }
 
     @SuppressWarnings("MethodLength")
