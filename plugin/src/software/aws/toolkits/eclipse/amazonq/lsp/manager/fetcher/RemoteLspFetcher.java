@@ -130,7 +130,7 @@ public final class RemoteLspFetcher implements LspFetcher {
         var fallbackDir = getFallback(serverVersion, platform, architecture, destination);
         if (fallbackDir != null && !fallbackDir.toString().isEmpty()) {
             var fallbackVersion = fallbackDir.getFileName().toString();
-            var fallBackLspVersion = manifest.versions().stream().filter(x -> x.serverVersion().equals(fallbackVersion))
+            var fallBackLspVersion = manifest.versions().stream().filter(x -> fallbackVersion.equals(x.serverVersion()))
                     .findFirst();
 
             logMessageWithLicense(String.format(
@@ -224,10 +224,6 @@ public final class RemoteLspFetcher implements LspFetcher {
     }
 
     /*
-     * Server versions and content file names from the manifest are used as the name of a
-     * folder or file in the download location, so each must be exactly one path segment
-     */
-    /*
      * A zip is extracted to a folder named after the zip without its extension, so that
      * folder name must be exactly one path segment as well
      */
@@ -236,6 +232,10 @@ public final class RemoteLspFetcher implements LspFetcher {
                 || isSingleFileName(ArtifactUtils.getFilenameWithoutExtension(Paths.get(filename))));
     }
 
+    /*
+     * Server versions and content file names from the manifest are used as the name of a
+     * folder or file in the download location, so each must be exactly one path segment
+     */
     private static boolean isSingleFileName(final String name) {
         if (name == null || name.isBlank() || name.equals(".") || name.equals("..")) {
             return false;
@@ -327,8 +327,8 @@ public final class RemoteLspFetcher implements LspFetcher {
      * Unzips the given zip file into a folder of its own name and returns result of the operation
      */
     private boolean extractZip(final Path zipFile, final Path downloadDirectory) {
-        var unzipFolder = downloadDirectory.resolve(ArtifactUtils.getFilenameWithoutExtension(zipFile));
         try {
+            var unzipFolder = resolveUnzipFolder(zipFile, downloadDirectory);
             Files.createDirectories(unzipFolder);
             ArtifactUtils.extractFile(zipFile, unzipFolder);
         } catch (IOException e) {
@@ -337,6 +337,17 @@ public final class RemoteLspFetcher implements LspFetcher {
             return false;
         }
         return true;
+    }
+
+    /*
+     * Returns the folder a zip file is extracted to: a folder in the download directory named after the zip
+     */
+    static Path resolveUnzipFolder(final Path zipFile, final Path downloadDirectory) throws IOException {
+        var unzipFolderName = ArtifactUtils.getFilenameWithoutExtension(zipFile);
+        if (!isSingleFileName(unzipFolderName)) {
+            throw new IOException("Unexpected folder name for zip contents: " + unzipFolderName);
+        }
+        return downloadDirectory.resolve(unzipFolderName);
     }
 
     /*
