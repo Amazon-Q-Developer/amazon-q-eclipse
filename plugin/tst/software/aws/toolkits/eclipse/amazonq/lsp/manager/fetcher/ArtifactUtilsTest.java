@@ -137,6 +137,30 @@ class ArtifactUtilsTest {
     }
 
     @Test
+    void testCopyMissingFilesFromZipWithAbsoluteEntry(@TempDir final Path tempDir) throws IOException {
+        Path outsideFile = tempDir.resolve("outside.txt").toAbsolutePath();
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, outsideFile.toString());
+
+        assertFalse(ArtifactUtils.copyMissingFilesFromZip(zipFile, tempDir.resolve("unzipped")));
+
+        assertFalse(Files.exists(outsideFile));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {".", "dir/.."})
+    void testCopyMissingFilesFromZipWithFileEntryAtDestination(final String entryName, @TempDir final Path tempDir)
+            throws IOException {
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, entryName);
+        Path unzippedDir = tempDir.resolve("unzipped");
+
+        assertFalse(ArtifactUtils.copyMissingFilesFromZip(zipFile, unzippedDir));
+
+        assertTrue(Files.isDirectory(unzippedDir));
+    }
+
+    @Test
     void testParseVersion() {
         ArtifactVersion version = ArtifactUtils.parseVersion("1.2.3");
         assertEquals(1, version.getMajorVersion());

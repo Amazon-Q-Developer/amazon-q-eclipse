@@ -258,6 +258,53 @@ public final class RemoteLspFetcherTest {
         assertFalse(Files.exists(tempDir.resolve("outside.zip")));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"...zip", "..zip", ".zip"})
+    void fetchWhenZipFolderNameIsNotASingleFileName(final String filename) throws IOException, InterruptedException {
+        var zipPath = Paths.get(tempDir.toString(), "remote", "servers.zip");
+        var zipContentPath = Paths.get(tempDir.toString(), "remote", "servers");
+        createTestFiles(zipContentPath.toString());
+        createZipFile(zipContentPath, zipPath);
+        var content = new Content(filename, "https://example.com",
+                List.of("sha384:" + ArtifactUtils.calculateHash(zipPath)), 0);
+        sampleLspVersion.targets().get(0).contents().add(content);
+
+        var mockResponse = createMockHttpResponse(zipPath, HttpURLConnection.HTTP_OK);
+        when(httpClient.send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any()))
+                .thenReturn(mockResponse);
+
+        lspFetcher = createFetcher();
+
+        var exception = assertThrows(AmazonQPluginException.class, () -> {
+            lspFetcher.fetch(PluginPlatform.MAC, PluginArchitecture.ARM_64, tempDir, Instant.now());
+        });
+
+        assertExceptionThrownWithMessage(exception, "Unable to find a compatible version");
+        verify(httpClient, never()).send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any());
+        assertFalse(Files.exists(tempDir.resolve("1")));
+        assertFalse(Files.exists(tempDir.resolve(sampleVersion)));
+    }
+
+    @Test
+    void fetchWhenContentFileNameStartsWithADot() throws IOException, InterruptedException {
+        var zipPath = Paths.get(tempDir.toString(), "remote", ".servers.zip");
+        var unzippedPath = Paths.get(tempDir.toString(), "remote", ".servers");
+        setupZipTargetContent(zipPath, sampleLspVersion);
+
+        var mockResponse = createMockHttpResponse(zipPath, HttpURLConnection.HTTP_OK);
+        when(httpClient.send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any()))
+                .thenReturn(mockResponse);
+
+        lspFetcher = createFetcher();
+
+        var result = lspFetcher.fetch(PluginPlatform.MAC, PluginArchitecture.ARM_64, tempDir, Instant.now());
+
+        assertInstallResult(result, LanguageServerLocation.REMOTE, sampleVersion);
+        assertTrue(zipContentsMatchUnzipped(Paths.get(tempDir.toString(), sampleVersion, ".servers.zip"),
+                Paths.get(tempDir.toString(), sampleVersion, ".servers")));
+        assertTrue(Files.isDirectory(unzippedPath));
+    }
+
     @Test
     void fetchWhenCachedContentFileNameIsNotASingleFileName() throws IOException, InterruptedException {
         var cachedFile = tempDir.resolve("outside.txt");

@@ -156,7 +156,7 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean hasValidCache(final List<Content> contents, final Path cacheDirectory) {
         boolean result = contents.stream().allMatch(content -> {
-            if (!isSingleFileName(content.filename())) {
+            if (!isContentFileName(content.filename())) {
                 return false;
             }
             Path filePath = Paths.get(cacheDirectory.toString(), content.filename());
@@ -227,6 +227,15 @@ public final class RemoteLspFetcher implements LspFetcher {
      * Server versions and content file names from the manifest are used as the name of a
      * folder or file in the download location, so each must be exactly one path segment
      */
+    /*
+     * A zip is extracted to a folder named after the zip without its extension, so that
+     * folder name must be exactly one path segment as well
+     */
+    private static boolean isContentFileName(final String filename) {
+        return isSingleFileName(filename) && (!filename.endsWith(".zip")
+                || isSingleFileName(ArtifactUtils.getFilenameWithoutExtension(Paths.get(filename))));
+    }
+
     private static boolean isSingleFileName(final String name) {
         if (name == null || name.isBlank() || name.equals(".") || name.equals("..")) {
             return false;
@@ -260,7 +269,7 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean downloadContentFromRemote(final Content content, final Path downloadDirectory) {
         try {
-            if (!isSingleFileName(content.filename())) {
+            if (!isContentFileName(content.filename())) {
                 throw new AmazonQPluginException("Unexpected file name for remote LSP artifact: " + content.filename());
             }
             Files.createDirectories(downloadDirectory);
