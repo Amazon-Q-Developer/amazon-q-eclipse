@@ -85,6 +85,30 @@ class ArtifactUtilsTest {
         assertFalse(Files.exists(outsideFile));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {".", "dir/.."})
+    void testExtractFileWithFileEntryAtDestination(final String entryName, @TempDir final Path tempDir) throws IOException {
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, entryName);
+
+        Path extractDir = tempDir.resolve("extract");
+        Files.createDirectories(extractDir);
+        assertThrows(IOException.class, () -> ArtifactUtils.extractFile(zipFile, extractDir));
+
+        assertTrue(Files.isDirectory(extractDir));
+    }
+
+    @Test
+    void testExtractFileWithDirectoryEntryAtDestination(@TempDir final Path tempDir) throws IOException {
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, "./", "foo.txt");
+
+        Path extractDir = tempDir.resolve("extract");
+        ArtifactUtils.extractFile(zipFile, extractDir);
+
+        assertTrue(Files.exists(extractDir.resolve("foo.txt")));
+    }
+
     @Test
     void testCopyMissingFilesFromZip(@TempDir final Path tempDir) throws IOException {
         Path zipFile = tempDir.resolve("test.zip");

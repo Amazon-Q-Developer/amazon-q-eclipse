@@ -235,7 +235,7 @@ public final class RemoteLspFetcherTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../outside.zip", "nested/outside.zip", "..", ".", " "})
+    @ValueSource(strings = {"../outside.zip", "nested/outside.zip", "/outside.zip", "..", ".", " "})
     void fetchWhenContentFileNameIsNotASingleFileName(final String filename) throws IOException, InterruptedException {
         var remoteFile = Paths.get(tempDir.toString(), "remote", "servers.zip");
         setupFile(remoteFile);

@@ -46,12 +46,13 @@ public final class ArtifactUtils {
     }
 
     /*
-     * Returns the location of a zip entry, which must be inside the destination folder
+     * Returns the location of a zip entry, which must be inside the destination folder.
+     * Only a directory entry may be the destination folder itself.
      */
     public static Path resolveZipEntry(final Path destination, final ZipEntry entry) throws IOException {
         var destinationPath = destination.toAbsolutePath().normalize();
         var entryPath = destinationPath.resolve(entry.getName()).normalize();
-        if (!entryPath.startsWith(destinationPath)) {
+        if (!entryPath.startsWith(destinationPath) || (!entry.isDirectory() && entryPath.equals(destinationPath))) {
             throw new IOException("Zip entry is not located inside the destination folder: " + entry.getName());
         }
         return entryPath;
