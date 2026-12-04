@@ -28,18 +28,21 @@ import software.aws.toolkits.eclipse.amazonq.util.ThreadingUtils;
 import software.aws.toolkits.eclipse.amazonq.util.WebviewAssetServer;
 import software.aws.toolkits.eclipse.amazonq.views.AmazonQChatViewActionHandler;
 import software.aws.toolkits.eclipse.amazonq.views.LoginViewCommandParser;
-import software.aws.toolkits.eclipse.amazonq.views.ViewActionHandler;
 import software.aws.toolkits.eclipse.amazonq.views.ViewCommandParser;
+import software.aws.toolkits.eclipse.amazonq.views.model.Command;
 
 public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int SCRIPT_NONCE_BYTES = 32;
+    private static final String CHAT_UI_SCRIPT_ELEMENT_ID = "amazonq-chat-ui-script";
+    // The chat page reports at most this many things its policy does not allow.
+    private static final int MAX_POLICY_REPORTS = 10;
 
     private WebviewAssetServer webviewAssetServer;
     private final ChatTheme chatTheme;
     private final ViewCommandParser commandParser;
-    private final ViewActionHandler actionHandler;
+    private final AmazonQChatViewActionHandler actionHandler;
     private final ChatCommunicationManager chatCommunicationManager;
     // Produces the page for a given script nonce, so that each page set into a browser gets a new one.
     private Optional<UnaryOperator<String>> content;
@@ -106,6 +109,7 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
         }
 
         String chatJsPath = chatAsset.get();
+        actionHandler.setChatUiScriptLocation(chatJsPath);
         String themeVariables = chatTheme.getThemeVariables();
         String webkitWorkarounds = getWebkitProgressWorkaround();
         String clientConfiguration = ChatClientConfiguration.load(
@@ -207,12 +211,16 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
 
     private String generateJS(final String jsEntrypoint, final String clientConfiguration, final String scriptNonce) {
         return String.format("""
-                <script type="text/javascript" charset="UTF-8" src="%s" defer></script>
+                <script id="%s" type="text/javascript" charset="UTF-8" src="%s" defer></script>
                 <script type="text/javascript" nonce="%s">
                     // The nonce is only needed to start this script.
                     document.currentScript.removeAttribute('nonce');
                     %s
+                    %s
                     const init = () => {
+                        if (typeof amazonQChat === 'undefined' && !chatUiScriptFailed) {
+                            reportToIde({ source: 'chatUiNotDefined' });
+                        }
                         waitForFunction('ideCommand')
                             .then(() => {
                                 function refreshUi() {
@@ -239,7 +247,50 @@ public final class ChatWebViewAssetProvider extends WebViewAssetProvider {
                     window.addEventListener('load', init);
                     %s
                 </script>
-                """, jsEntrypoint, scriptNonce, getWaitFunction(), clientConfiguration, getInputFunctions());
+                """, CHAT_UI_SCRIPT_ELEMENT_ID, jsEntrypoint, scriptNonce, getLoadReportFunctions(), getWaitFunction(),
+                clientConfiguration, getInputFunctions());
+    }
+
+    /**
+     * Page script that tells the IDE when the Chat UI script does not load and what the page policy does not allow.
+     */
+    private String getLoadReportFunctions() {
+        return String.format("""
+                // The IDE defines ideCommand after this script has run, so reports wait here until it exists.
+                const loadReports = [];
+                const reportToIde = (params) => {
+                    loadReports.push(params);
+                    if (loadReports.length > 1) {
+                        return;
+                    }
+                    waitForFunction('ideCommand')
+                        .then((send) => {
+                            while (loadReports.length > 0) {
+                                send(JSON.stringify({ command: '%s', params: loadReports.shift() }));
+                            }
+                        })
+                        .catch(() => {
+                            loadReports.length = 0;
+                        });
+                };
+                // Reported values leave the page shortened, and without a query string or fragment.
+                const shorten = (value) => String(value).split(/[?#]/)[0].slice(0, 200);
+                let chatUiScriptFailed = false;
+                document.getElementById('%s').addEventListener('error', () => {
+                    chatUiScriptFailed = true;
+                    reportToIde({ source: 'chatUiScript' });
+                });
+                let policyReportCount = 0;
+                document.addEventListener('securitypolicyviolation', (event) => {
+                    if (policyReportCount++ < %d) {
+                        reportToIde({
+                            source: 'policy',
+                            directive: shorten(event.violatedDirective),
+                            blockedUri: shorten(event.blockedURI),
+                        });
+                    }
+                });
+                """, Command.CHAT_PAGE_LOAD_REPORT, CHAT_UI_SCRIPT_ELEMENT_ID, MAX_POLICY_REPORTS);
     }
 
     @SuppressWarnings("MethodLength")

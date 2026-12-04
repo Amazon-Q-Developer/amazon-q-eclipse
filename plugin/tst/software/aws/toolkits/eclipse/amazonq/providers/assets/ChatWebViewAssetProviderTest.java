@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,6 +37,12 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.mozilla.javascript.Context;
+import org.mozilla.javascript.Scriptable;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import software.aws.toolkits.eclipse.amazonq.chat.ChatCommunicationManager;
 import software.aws.toolkits.eclipse.amazonq.chat.ChatTheme;
@@ -55,6 +62,11 @@ public final class ChatWebViewAssetProviderTest {
     private static final String NONCE_TOKEN = "page-script-nonce";
     private static final int NONCE_BYTES = 32;
     private static final int GENERATED_PAGES = 50;
+    private static final String LOAD_REPORT_COMMAND = "chatPageLoadReport";
+    private static final int REFUSED_ITEMS = 15;
+    private static final int MAX_POLICY_REPORTS = 10;
+    private static final int LONG_VALUE_LENGTH = 300;
+    private static final int SHORTENED_LENGTH = 200;
 
     private static final Pattern POLICY_PATTERN = Pattern
             .compile("http-equiv=\"Content-Security-Policy\"\\s+content=\"([^\"]*)\"");
@@ -254,8 +266,138 @@ public final class ChatWebViewAssetProviderTest {
         assertTrue(elements > 0);
     }
 
+    @ParameterizedTest
+    @EnumSource(PluginPlatform.class)
+    void chatStartsOnceWithoutAReport(final PluginPlatform platform) {
+        try (LoadedPage page = loadPage(platform)) {
+            page.run("defineChatUi(); defineIdeCommand(); dispatch('window', 'load');");
+
+            assertEquals(1, page.chatStarts());
+            assertEquals(List.of(), page.sentToIde());
+            assertEquals(List.of(), page.errors());
+        }
+    }
+
+    @Test
+    void reportsTheChatUiScriptThatDoesNotLoad() {
+        try (LoadedPage page = loadPage(PluginPlatform.MAC)) {
+            page.run("defineIdeCommand(); dispatch('chatUiScript', 'error'); dispatch('window', 'load');");
+
+            assertEquals(0, page.chatStarts());
+            assertEquals(List.of(loadReport(Map.of("source", "chatUiScript"))), page.sentToIde());
+        }
+    }
+
+    @Test
+    void reportsTheChatUiScriptThatDoesNotDefineTheChatUi() {
+        try (LoadedPage page = loadPage(PluginPlatform.MAC)) {
+            page.run("defineIdeCommand(); dispatch('window', 'load');");
+
+            assertEquals(0, page.chatStarts());
+            assertEquals(List.of(loadReport(Map.of("source", "chatUiNotDefined"))), page.sentToIde());
+        }
+    }
+
+    @Test
+    void reportsWhatThePagePolicyDoesNotAllowUpToALimit() {
+        String html = generatePage(PluginPlatform.MAC);
+        try (LoadedPage page = loadPage(html)) {
+            page.run("defineChatUi(); defineIdeCommand(); dispatch('window', 'load');"
+                    + "for (var i = 0; i < " + REFUSED_ITEMS + "; i++) {"
+                    + "    dispatch('document', 'securitypolicyviolation', {"
+                    + "        violatedDirective: 'img-src',"
+                    + "        blockedURI: 'https://example.com/' + i + '.png',"
+                    + "        originalPolicy: \"script-src 'nonce-" + getScriptNonce(html) + "'\","
+                    + "        sample: 'sample text',"
+                    + "        sourceFile: 'https://example.com/source.js',"
+                    + "    });"
+                    + "}");
+
+            List<Map<String, Object>> expected = new ArrayList<>();
+            for (int i = 0; i < MAX_POLICY_REPORTS; i++) {
+                expected.add(loadReport(Map.of("source", "policy", "directive", "img-src",
+                        "blockedUri", "https://example.com/" + i + ".png")));
+            }
+            assertEquals(expected, page.sentToIde());
+            assertEquals(1, page.chatStarts());
+        }
+    }
+
+    @Test
+    void shortensReportedValuesInThePage() {
+        String start = "https://example.com/";
+        try (LoadedPage page = loadPage(PluginPlatform.MAC)) {
+            page.run("defineIdeCommand();"
+                    + "var filler = new Array(" + (LONG_VALUE_LENGTH + 1) + ").join('a');"
+                    + "[[filler, '" + start + "' + filler],"
+                    + " ['script-src-elem', '" + start + "file.js?name=' + filler],"
+                    + " ['script-src-elem', '" + start + "file.js#' + filler],"
+                    + " ['script-src-elem', '" + start + "file.js?name=value#part'],"
+                    + " ['script-src-elem?name=value', '" + start + "' + filler + '?name=value#part']].forEach(function (values) {"
+                    + "    dispatch('document', 'securitypolicyviolation', { violatedDirective: values[0], blockedURI: values[1] });"
+                    + "});");
+
+            String filler = "a".repeat(LONG_VALUE_LENGTH);
+            assertEquals(List.of(
+                    policyReport(filler.substring(0, SHORTENED_LENGTH), (start + filler).substring(0, SHORTENED_LENGTH)),
+                    policyReport("script-src-elem", start + "file.js"),
+                    policyReport("script-src-elem", start + "file.js"),
+                    policyReport("script-src-elem", start + "file.js"),
+                    policyReport("script-src-elem", (start + filler).substring(0, SHORTENED_LENGTH))), page.sentToIde());
+        }
+    }
+
+    @Test
+    void holdsReportsUntilTheIdeCommandFunctionExists() {
+        try (LoadedPage page = loadPage(PluginPlatform.MAC)) {
+            page.run("dispatch('document', 'securitypolicyviolation', { violatedDirective: 'img-src', blockedURI: 'inline' });"
+                    + "dispatch('chatUiScript', 'error'); dispatch('window', 'load'); runTimers();");
+            assertEquals(List.of(), page.sentToIde());
+            assertEquals(List.of(), page.errors());
+
+            page.run("defineIdeCommand(); runTimers();");
+            assertEquals(List.of(policyReport("img-src", "inline"), loadReport(Map.of("source", "chatUiScript"))),
+                    page.sentToIde());
+
+            page.run("dispatch('document', 'securitypolicyviolation', { violatedDirective: 'img-src', blockedURI: 'data' });");
+            assertEquals(policyReport("img-src", "data"), page.sentToIde().get(2));
+        }
+    }
+
+    @Test
+    void chatStartsWhenAReportCannotBeSent() {
+        try (LoadedPage page = loadPage(PluginPlatform.MAC)) {
+            page.run("dispatch('document', 'securitypolicyviolation', { violatedDirective: 'img-src', blockedURI: 'inline' });"
+                    + "defineChatUi(); dispatch('window', 'load'); runTimers();"
+                    + "ideCommand = function () { throw new Error('not ready'); }; runTimers();");
+
+            assertEquals(1, page.chatStarts());
+            assertEquals(List.of(), page.errors());
+        }
+    }
+
     private String generatePage(final PluginPlatform platform) {
         return getPage(createProvider(platform));
+    }
+
+    private LoadedPage loadPage(final PluginPlatform platform) {
+        return loadPage(generatePage(platform));
+    }
+
+    private static LoadedPage loadPage(final String html) {
+        List<Script> scripts = getScripts(html);
+        String chatUiScriptId = getAttribute(scripts.stream()
+                .filter(script -> CHAT_UI_URL.equals(getAttribute(script.attributes(), "src")))
+                .findFirst().orElseThrow().attributes(), "id");
+        return new LoadedPage(chatUiScriptId, scripts.get(scripts.size() - 1).body());
+    }
+
+    private static Map<String, Object> loadReport(final Map<String, Object> params) {
+        return Map.of("command", LOAD_REPORT_COMMAND, "params", params);
+    }
+
+    private static Map<String, Object> policyReport(final String directive, final String blockedUri) {
+        return loadReport(Map.of("source", "policy", "directive", directive, "blockedUri", blockedUri));
     }
 
     private ChatWebViewAssetProvider createProvider(final PluginPlatform platform) {
@@ -319,6 +461,134 @@ public final class ChatWebViewAssetProviderTest {
     }
 
     private record Script(String attributes, String body) {
+    }
+
+    /**
+     * Runs the startup script of a page against stand-ins for the browser objects it uses.
+     */
+    private static final class LoadedPage implements AutoCloseable {
+
+        private static final String BROWSER_STAND_INS = """
+                var window = this;
+                var sentToIde = [];
+                var chatStarts = 0;
+                var pageErrors = [];
+                var pageListeners = {};
+                var pageTimers = [];
+                var listenTo = function (target) {
+                    return function (type, listener) {
+                        var key = target + ' ' + type;
+                        pageListeners[key] = (pageListeners[key] || []).concat(listener);
+                    };
+                };
+                var dispatch = function (target, type, event) {
+                    (pageListeners[target + ' ' + type] || []).forEach(function (listener) {
+                        try {
+                            listener(event || {});
+                        } catch (error) {
+                            pageErrors.push(type + ' listener: ' + error);
+                        }
+                    });
+                };
+                var runTimers = function () {
+                    pageTimers.splice(0).forEach(function (callback) {
+                        callback();
+                    });
+                };
+                var defineIdeCommand = function () {
+                    window.ideCommand = function (message) {
+                        sentToIde.push(JSON.parse(message));
+                    };
+                };
+                var defineChatUi = function () {
+                    window.amazonQChat = {
+                        createChat: function () {
+                            chatStarts++;
+                            return {};
+                        }
+                    };
+                };
+                var setTimeout = function (callback) {
+                    pageTimers.push(callback);
+                };
+                var console = {
+                    error: function (message, error) {
+                        pageErrors.push(message + ' ' + error);
+                    }
+                };
+                var navigator = { platform: '' };
+                var MutationObserver = function () {
+                    this.observe = function () {};
+                };
+                var chatUiScript = { addEventListener: listenTo('chatUiScript') };
+                var document = {
+                    body: {},
+                    currentScript: { removeAttribute: function () {} },
+                    addEventListener: listenTo('document'),
+                    getElementById: function (id) {
+                        return id === chatUiScriptId ? chatUiScript : null;
+                    },
+                    querySelectorAll: function () {
+                        return [];
+                    }
+                };
+                window.addEventListener = listenTo('window');
+                """;
+
+        private final Context context;
+        private final Scriptable scope;
+
+        LoadedPage(final String chatUiScriptId, final String startupScript) {
+            context = Context.enter();
+            context.setLanguageVersion(Context.VERSION_ES6);
+            context.setOptimizationLevel(-1);
+            scope = context.initStandardObjects();
+            scope.put("chatUiScriptId", scope, chatUiScriptId);
+            run(BROWSER_STAND_INS);
+            // Rhino does not parse default parameter values, so the wait function gets no time limit here.
+            run(startupScript.replace("timeout = 120000", "timeout"));
+        }
+
+        /**
+         * Runs a script in the page, then the promise callbacks that are due.
+         */
+        Object run(final String script) {
+            Object result = context.evaluateString(scope, script, "page", 1, null);
+            context.processMicrotasks();
+            return result;
+        }
+
+        int chatStarts() {
+            return ((Number) run("chatStarts")).intValue();
+        }
+
+        /**
+         * Returns the messages the page has sent with the ideCommand function.
+         */
+        List<Map<String, Object>> sentToIde() {
+            return read("sentToIde", new TypeReference<List<Map<String, Object>>>() { });
+        }
+
+        /**
+         * Returns the errors the page has logged, and the errors its listeners have thrown.
+         */
+        List<String> errors() {
+            return read("pageErrors", new TypeReference<List<String>>() { });
+        }
+
+        private <T> T read(final String name, final TypeReference<T> type) {
+            try {
+                return new ObjectMapper().readValue(Context.toString(run("JSON.stringify(" + name + ")")), type);
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public void close() {
+            Context.exit();
+        }
+
     }
 
 }
