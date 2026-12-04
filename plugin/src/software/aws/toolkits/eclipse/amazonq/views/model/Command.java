@@ -46,6 +46,7 @@ public enum Command {
     PINNED_CONTEXT_REMOVE("aws/chat/pinnedContextRemove"),
     LIST_AVAILABLE_MODELS("aws/chat/listAvailableModels"),
     FILTER_CONTEXT_COMMANDS("aws/chat/filterContextCommands"),
+    CHAT_PAGE_LOAD_REPORT("chatPageLoadReport"), // Sent by the chat page itself, handled in the IDE
     // Auth
     LOGIN_BUILDER_ID("loginBuilderId"),
     LOGIN_IDC("loginIdC"),
