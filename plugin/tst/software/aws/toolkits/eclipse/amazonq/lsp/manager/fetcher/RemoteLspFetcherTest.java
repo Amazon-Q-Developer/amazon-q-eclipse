@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -56,6 +58,7 @@ import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 
 import software.aws.toolkits.eclipse.amazonq.exception.AmazonQPluginException;
+import software.aws.toolkits.eclipse.amazonq.exception.LspError;
 import software.aws.toolkits.eclipse.amazonq.extensions.implementation.ActivatorStaticMockExtension;
 import software.aws.toolkits.eclipse.amazonq.extensions.implementation.ArtifactUtilsStaticMockExtension;
 import software.aws.toolkits.eclipse.amazonq.lsp.manager.LspFetchResult;
@@ -69,6 +72,7 @@ import software.aws.toolkits.eclipse.amazonq.util.LoggingService;
 import software.aws.toolkits.eclipse.amazonq.util.PluginArchitecture;
 import software.aws.toolkits.eclipse.amazonq.util.PluginPlatform;
 import software.aws.toolkits.telemetry.TelemetryDefinitions.LanguageServerLocation;
+import software.aws.toolkits.telemetry.TelemetryDefinitions.Result;
 
 public final class RemoteLspFetcherTest {
     private static VersionRange versionRange;
@@ -187,6 +191,35 @@ public final class RemoteLspFetcherTest {
     }
 
     @Test
+    void fetchWhenCachedZipHasEntryOutsideFolder() throws IOException, InterruptedException {
+        var cachedZip = Paths.get(tempDir.toString(), sampleVersion, "servers.zip");
+        Files.createDirectories(cachedZip.getParent());
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(cachedZip))) {
+            zos.putNextEntry(new ZipEntry("../../outside.txt"));
+            zos.write("outside".getBytes());
+            zos.closeEntry();
+        }
+        var cachedContent = new Content("servers.zip", "https://example.com",
+                List.of("sha384:" + ArtifactUtils.calculateHash(cachedZip)), 0);
+
+        sampleLspVersion.targets().get(0).contents().add(cachedContent);
+
+        var mockResponse = createMockHttpResponse(cachedZip, HttpURLConnection.HTTP_BAD_REQUEST);
+        when(httpClient.send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any()))
+                .thenReturn(mockResponse);
+
+        lspFetcher = createFetcher();
+        var exception = assertThrows(AmazonQPluginException.class, () -> {
+            lspFetcher.fetch(PluginPlatform.MAC, PluginArchitecture.ARM_64, tempDir, Instant.now());
+        });
+
+        assertExceptionThrownWithMessage(exception, "Unable to find a compatible version");
+        assertFalse(Files.exists(tempDir.resolve("outside.txt")));
+        assertFalse(Files.exists(tempDir.getParent().resolve("outside.txt")));
+        assertFalse(Files.exists(tempDir.resolve(sampleVersion)));
+    }
+
+    @Test
     void fetchWhenCacheExistsForZipWithMissingFile() throws IOException {
         var zipPath = Paths.get(tempDir.toString(), sampleVersion, "servers.zip");
         var unzippedPath = Paths.get(tempDir.toString(), sampleVersion, "servers");
@@ -235,7 +268,9 @@ public final class RemoteLspFetcherTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../outside.zip", "nested/outside.zip", "/outside.zip", "..", ".", " "})
+    @ValueSource(strings = {"../outside.zip", "nested/outside.zip", "/outside.zip", "..", ".", " ",
+            "..\\outside.zip", "nested\\outside.zip", "C:outside.zip", "servers.zip:stream", "servers.zip.",
+            "servers.zip ", "...", "ser\tvers.zip", "servers\n.zip"})
     void fetchWhenContentFileNameIsNotASingleFileName(final String filename) throws IOException, InterruptedException {
         var remoteFile = Paths.get(tempDir.toString(), "remote", "servers.zip");
         setupFile(remoteFile);
@@ -256,6 +291,9 @@ public final class RemoteLspFetcherTest {
         assertExceptionThrownWithMessage(exception, "Unable to find a compatible version");
         verify(httpClient, never()).send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any());
         assertFalse(Files.exists(tempDir.resolve("outside.zip")));
+        mockTelemetryProvider.verify(() -> LanguageServerTelemetryProvider.emitSetupGetServer(eq(Result.FAILED),
+                argThat(args -> args != null && LspError.ARTIFACT_VALIDATION_ERROR.toString().equals(args.getReason())
+                        && LanguageServerLocation.REMOTE.equals(args.getLocation()))));
     }
 
     @ParameterizedTest
@@ -286,7 +324,7 @@ public final class RemoteLspFetcherTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"...zip", "..zip", ".zip"})
+    @ValueSource(strings = {"...zip", "..zip", ".zip", "servers .zip", "servers..zip"})
     void resolveUnzipFolderWhenFolderNameIsNotASingleFileName(final String zipName) {
         var downloadDirectory = tempDir.resolve(sampleVersion);
         var zipFile = downloadDirectory.resolve("servers").resolve(zipName);
@@ -392,13 +430,14 @@ public final class RemoteLspFetcherTest {
         verify(httpClient, never()).send(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<Path>>any());
     }
 
-    @Test
-    void fetchWhenServerVersionIsNotASingleFileName() throws IOException {
+    @ParameterizedTest
+    @MethodSource("versionsWithUnexpectedName")
+    void fetchWhenServerVersionIsNotASingleFileName(final String version, final String loggedName) throws IOException {
         var zipPath = Paths.get(tempDir.toString(), sampleVersion, "servers.zip");
         var unzippedPath = Paths.get(tempDir.toString(), sampleVersion, "servers");
         setupZipTargetContent(zipPath, sampleLspVersion);
 
-        var otherLspVersion = createLspVersion("1.9.0-a/../../b");
+        var otherLspVersion = createLspVersion(version);
         otherLspVersion.targets().get(0).contents()
                 .add(new Content("servers.zip", "https://example.com", List.of("sha384:1234"), 0));
         sampleManifest = createManifest(List.of(sampleLspVersion, otherLspVersion));
@@ -409,6 +448,7 @@ public final class RemoteLspFetcherTest {
         assertInstallResult(result, LanguageServerLocation.CACHE, sampleVersion);
         assertEquals(sampleVersion, result.version());
         assertTrue(zipContentsMatchUnzipped(zipPath, unzippedPath));
+        verify(mockLogger).warn("Skipping Amazon Q language server versions with an unexpected name: \"" + loggedName + "\"");
     }
 
     @Test
@@ -676,6 +716,15 @@ public final class RemoteLspFetcherTest {
                 }
             });
         }
+    }
+
+    private static Stream<Arguments> versionsWithUnexpectedName() {
+        return Stream.of(Arguments.of("1.9.0-a/../../b", "1.9.0-a/../../b"),
+                Arguments.of("1.9.0-a\\..\\..\\b", "1.9.0-a\\\\..\\\\..\\\\b"),
+                Arguments.of("1.9.0-a:b", "1.9.0-a:b"),
+                Arguments.of("1.9.0.", "1.9.0."),
+                Arguments.of("1.9.0 ", "1.9.0 "),
+                Arguments.of("1.9.0-a\nb", "1.9.0-a\\nb"));
     }
 
     private static Stream<Arguments> incompatibleManifestVersions() {

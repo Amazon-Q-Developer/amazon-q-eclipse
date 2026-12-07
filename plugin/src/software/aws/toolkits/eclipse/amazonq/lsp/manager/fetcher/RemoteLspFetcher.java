@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import org.apache.maven.artifact.versioning.ArtifactVersion;
 import org.apache.maven.artifact.versioning.DefaultArtifactVersion;
 import org.apache.maven.artifact.versioning.VersionRange;
@@ -199,6 +200,8 @@ public final class RemoteLspFetcher implements LspFetcher {
             throw new AmazonQPluginException(failureReason);
         }
 
+        logVersionsWithUnexpectedName(manifestFile);
+
         return manifestFile.versions().stream()
                 .filter(version -> isCompatibleVersion(version))
                 .filter(version -> version.targets().stream()
@@ -206,6 +209,17 @@ public final class RemoteLspFetcher implements LspFetcher {
                 .max(Comparator.comparing(
                         artifactVersion -> new DefaultArtifactVersion(artifactVersion.serverVersion())
                 ));
+    }
+
+    private void logVersionsWithUnexpectedName(final Manifest manifestFile) {
+        var names = manifestFile.versions().stream()
+                .map(ManifestArtifactVersion::serverVersion)
+                .filter(name -> !isSingleFileName(name))
+                .map(name -> "\"" + new String(JsonStringEncoder.getInstance().quoteAsString(String.valueOf(name))) + "\"")
+                .collect(Collectors.joining(", "));
+        if (!names.isEmpty()) {
+            Activator.getLogger().warn("Skipping Amazon Q language server versions with an unexpected name: " + names);
+        }
     }
 
     private boolean hasRequiredTargetContent(final Target target, final PluginPlatform platform, final PluginArchitecture architecture) {
@@ -234,10 +248,15 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     /*
      * Server versions and content file names from the manifest are used as the name of a
-     * folder or file in the download location, so each must be exactly one path segment
+     * folder or file in the download location, so each must be exactly one path segment.
+     * Separators, control characters and name endings that Windows reads differently are refused on every platform.
      */
     private static boolean isSingleFileName(final String name) {
         if (name == null || name.isBlank() || name.equals(".") || name.equals("..")) {
+            return false;
+        }
+        if (name.indexOf('\\') >= 0 || name.indexOf(':') >= 0 || name.endsWith(".") || name.endsWith(" ")
+                || name.chars().anyMatch(Character::isISOControl)) {
             return false;
         }
         try {
@@ -270,6 +289,7 @@ public final class RemoteLspFetcher implements LspFetcher {
     private boolean downloadContentFromRemote(final Content content, final Path downloadDirectory) {
         try {
             if (!isContentFileName(content.filename())) {
+                setErrorReason(LspError.ARTIFACT_VALIDATION_ERROR.toString());
                 throw new AmazonQPluginException("Unexpected file name for remote LSP artifact: " + content.filename());
             }
             Files.createDirectories(downloadDirectory);

@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
@@ -51,7 +52,12 @@ public final class ArtifactUtils {
      */
     public static Path resolveZipEntry(final Path destination, final ZipEntry entry) throws IOException {
         var destinationPath = destination.toAbsolutePath().normalize();
-        var entryPath = destinationPath.resolve(entry.getName()).normalize();
+        Path entryPath;
+        try {
+            entryPath = destinationPath.resolve(entry.getName()).normalize();
+        } catch (InvalidPathException e) {
+            throw new IOException("Zip entry name is not a valid path: " + entry.getName(), e);
+        }
         if (!entryPath.startsWith(destinationPath) || (!entry.isDirectory() && entryPath.equals(destinationPath))) {
             throw new IOException("Zip entry is not located inside the destination folder: " + entry.getName());
         }
