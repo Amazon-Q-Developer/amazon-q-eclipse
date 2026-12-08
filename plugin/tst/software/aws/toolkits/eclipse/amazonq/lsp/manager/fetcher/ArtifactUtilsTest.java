@@ -161,6 +161,22 @@ class ArtifactUtilsTest {
     }
 
     @Test
+    void testExtractFileWithEntryNameThatIsNotAPath(@TempDir final Path tempDir) throws IOException {
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, "foo\u0000.txt");
+
+        assertThrows(IOException.class, () -> ArtifactUtils.extractFile(zipFile, tempDir.resolve("extract")));
+    }
+
+    @Test
+    void testCopyMissingFilesFromZipWithEntryNameThatIsNotAPath(@TempDir final Path tempDir) throws IOException {
+        Path zipFile = tempDir.resolve("test.zip");
+        createTestZipFile(zipFile, "foo\u0000.txt");
+
+        assertFalse(ArtifactUtils.copyMissingFilesFromZip(zipFile, tempDir.resolve("unzipped")));
+    }
+
+    @Test
     void testParseVersion() {
         ArtifactVersion version = ArtifactUtils.parseVersion("1.2.3");
         assertEquals(1, version.getMajorVersion());
