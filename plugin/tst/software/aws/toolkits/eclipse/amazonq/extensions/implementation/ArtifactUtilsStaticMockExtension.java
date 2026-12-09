@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mockStatic;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.zip.ZipEntry;
 
 import org.junit.jupiter.api.extension.AfterAllCallback;
 import org.junit.jupiter.api.extension.BeforeAllCallback;
@@ -42,6 +43,8 @@ public final class ArtifactUtilsStaticMockExtension extends StaticMockExtension<
         artifactUtilsStaticMock.when(() -> ArtifactUtils.getFilenameWithoutExtension(any(Path.class)))
                 .thenCallRealMethod();
         artifactUtilsStaticMock.when(() -> ArtifactUtils.extractFile(any(Path.class), any(Path.class)))
+                .thenCallRealMethod();
+        artifactUtilsStaticMock.when(() -> ArtifactUtils.resolveZipEntry(any(Path.class), any(ZipEntry.class)))
                 .thenCallRealMethod();
         artifactUtilsStaticMock.when(() -> ArtifactUtils.copyDirectory(any(Path.class), any(Path.class)))
                 .thenCallRealMethod();
