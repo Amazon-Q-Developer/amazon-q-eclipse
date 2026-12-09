@@ -81,8 +81,7 @@ public final class ToolkitLoginWebview extends AmazonQView implements EventObser
         Display.getDefault().asyncExec(() -> {
             var browser = getBrowser();
             if (browser != null && !browser.isDisposed()) {
-                String command = "ideClient.updateRedirectUrl('" + redirectUrlCommand.redirectUrl() + "')";
-                browser.execute(command);
+                browser.execute(redirectUrlCommand.toScript());
             }
         });
     }
