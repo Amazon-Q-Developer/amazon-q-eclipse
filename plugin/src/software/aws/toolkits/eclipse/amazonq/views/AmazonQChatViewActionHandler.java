@@ -38,6 +38,7 @@ import software.aws.toolkits.eclipse.amazonq.views.model.ParsedCommand;
 public class AmazonQChatViewActionHandler implements ViewActionHandler {
     private ChatCommunicationManager chatCommunicationManager;
     private final ChatPromptAcknowledgmentHandler promptAcknowledgmentHandler;
+    private volatile String chatUiScriptLocation;
 
     public AmazonQChatViewActionHandler(final ChatCommunicationManager chatCommunicationManager) {
         this(chatCommunicationManager, new ChatPromptAcknowledgmentHandler(
@@ -48,6 +49,13 @@ public class AmazonQChatViewActionHandler implements ViewActionHandler {
             final ChatPromptAcknowledgmentHandler promptAcknowledgmentHandler) {
         this.chatCommunicationManager = chatCommunicationManager;
         this.promptAcknowledgmentHandler = promptAcknowledgmentHandler;
+    }
+
+    /**
+     * Sets the address the chat page loads the Chat UI script from, which is also the script source its policy lists.
+     */
+    public final void setChatUiScriptLocation(final String chatUiScriptLocation) {
+        this.chatUiScriptLocation = chatUiScriptLocation;
     }
 
     /*
@@ -142,8 +150,20 @@ public class AmazonQChatViewActionHandler implements ViewActionHandler {
             case OPEN_SETTINGS:
                 AmazonQPreferencePage.openPreferencePane();
                 break;
+            case CHAT_PAGE_LOAD_REPORT:
+                ChatPageLoadReport.describe(parsedCommand.getParams()).ifPresent(this::logChatPageLoadReport);
+                break;
             default:
                 throw new AmazonQPluginException("Unexpected command received from Amazon Q Chat: " + command.toString());
+        }
+    }
+
+    private void logChatPageLoadReport(final ChatPageLoadReport report) {
+        if (report.level() == ChatPageLoadReport.Level.ERROR) {
+            Activator.getLogger().error(String.format("Amazon Q chat page: %s (Chat UI script and allowed script source: %s)",
+                    report.text(), chatUiScriptLocation));
+        } else {
+            Activator.getLogger().warn("Amazon Q chat page: " + report.text());
         }
     }
 

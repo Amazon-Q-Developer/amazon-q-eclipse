@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -22,6 +23,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import org.apache.maven.artifact.versioning.ArtifactVersion;
 import org.apache.maven.artifact.versioning.DefaultArtifactVersion;
 import org.apache.maven.artifact.versioning.VersionRange;
@@ -129,7 +131,7 @@ public final class RemoteLspFetcher implements LspFetcher {
         var fallbackDir = getFallback(serverVersion, platform, architecture, destination);
         if (fallbackDir != null && !fallbackDir.toString().isEmpty()) {
             var fallbackVersion = fallbackDir.getFileName().toString();
-            var fallBackLspVersion = manifest.versions().stream().filter(x -> x.serverVersion().equals(fallbackVersion))
+            var fallBackLspVersion = manifest.versions().stream().filter(x -> fallbackVersion.equals(x.serverVersion()))
                     .findFirst();
 
             logMessageWithLicense(String.format(
@@ -155,6 +157,9 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean hasValidCache(final List<Content> contents, final Path cacheDirectory) {
         boolean result = contents.stream().allMatch(content -> {
+            if (!isContentFileName(content.filename())) {
+                return false;
+            }
             Path filePath = Paths.get(cacheDirectory.toString(), content.filename());
             return Files.exists(filePath) && ArtifactUtils.validateHash(filePath, content.hashes(), false);
         });
@@ -195,6 +200,8 @@ public final class RemoteLspFetcher implements LspFetcher {
             throw new AmazonQPluginException(failureReason);
         }
 
+        logVersionsWithUnexpectedName(manifestFile);
+
         return manifestFile.versions().stream()
                 .filter(version -> isCompatibleVersion(version))
                 .filter(version -> version.targets().stream()
@@ -202,6 +209,17 @@ public final class RemoteLspFetcher implements LspFetcher {
                 .max(Comparator.comparing(
                         artifactVersion -> new DefaultArtifactVersion(artifactVersion.serverVersion())
                 ));
+    }
+
+    private void logVersionsWithUnexpectedName(final Manifest manifestFile) {
+        var names = manifestFile.versions().stream()
+                .map(ManifestArtifactVersion::serverVersion)
+                .filter(name -> !isSingleFileName(name))
+                .map(name -> "\"" + new String(JsonStringEncoder.getInstance().quoteAsString(String.valueOf(name))) + "\"")
+                .collect(Collectors.joining(", "));
+        if (!names.isEmpty()) {
+            Activator.getLogger().warn("Skipping Amazon Q language server versions with an unexpected name: " + names);
+        }
     }
 
     private boolean hasRequiredTargetContent(final Target target, final PluginPlatform platform, final PluginArchitecture architecture) {
@@ -215,7 +233,39 @@ public final class RemoteLspFetcher implements LspFetcher {
     }
 
     private boolean isCompatibleVersion(final ManifestArtifactVersion version) {
-        return versionRange.containsVersion(ArtifactUtils.parseVersion(version.serverVersion())) && !version.isDelisted();
+        return isSingleFileName(version.serverVersion())
+                && versionRange.containsVersion(ArtifactUtils.parseVersion(version.serverVersion())) && !version.isDelisted();
+    }
+
+    /*
+     * A zip is extracted to a folder named after the zip without its extension, so that
+     * folder name must be exactly one path segment as well
+     */
+    private static boolean isContentFileName(final String filename) {
+        return isSingleFileName(filename) && (!filename.endsWith(".zip")
+                || isSingleFileName(ArtifactUtils.getFilenameWithoutExtension(Paths.get(filename))));
+    }
+
+    /*
+     * Server versions and content file names from the manifest are used as the name of a
+     * folder or file in the download location, so each must be exactly one path segment.
+     * Separators, control characters and name endings that Windows reads differently are refused on every platform.
+     */
+    private static boolean isSingleFileName(final String name) {
+        if (name == null || name.isBlank() || name.equals(".") || name.equals("..")) {
+            return false;
+        }
+        if (name.indexOf('\\') >= 0 || name.indexOf(':') >= 0 || name.endsWith(".") || name.endsWith(" ")
+                || name.chars().anyMatch(Character::isISOControl)) {
+            return false;
+        }
+        try {
+            var path = Paths.get(name);
+            return !path.isAbsolute() && path.getRoot() == null && path.getNameCount() == 1
+                    && path.getFileName().toString().equals(name);
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 
     private Optional<Target> resolveTarget(final Optional<ManifestArtifactVersion> targetVersion, final PluginPlatform platform,
@@ -238,6 +288,10 @@ public final class RemoteLspFetcher implements LspFetcher {
 
     private boolean downloadContentFromRemote(final Content content, final Path downloadDirectory) {
         try {
+            if (!isContentFileName(content.filename())) {
+                setErrorReason(LspError.ARTIFACT_VALIDATION_ERROR.toString());
+                throw new AmazonQPluginException("Unexpected file name for remote LSP artifact: " + content.filename());
+            }
             Files.createDirectories(downloadDirectory);
             var destinationFile = downloadDirectory.resolve(content.filename());
 
@@ -293,8 +347,8 @@ public final class RemoteLspFetcher implements LspFetcher {
      * Unzips the given zip file into a folder of its own name and returns result of the operation
      */
     private boolean extractZip(final Path zipFile, final Path downloadDirectory) {
-        var unzipFolder = downloadDirectory.resolve(ArtifactUtils.getFilenameWithoutExtension(zipFile));
         try {
+            var unzipFolder = resolveUnzipFolder(zipFile, downloadDirectory);
             Files.createDirectories(unzipFolder);
             ArtifactUtils.extractFile(zipFile, unzipFolder);
         } catch (IOException e) {
@@ -303,6 +357,17 @@ public final class RemoteLspFetcher implements LspFetcher {
             return false;
         }
         return true;
+    }
+
+    /*
+     * Returns the folder a zip file is extracted to: a folder in the download directory named after the zip
+     */
+    static Path resolveUnzipFolder(final Path zipFile, final Path downloadDirectory) throws IOException {
+        var unzipFolderName = ArtifactUtils.getFilenameWithoutExtension(zipFile);
+        if (!isSingleFileName(unzipFolderName)) {
+            throw new IOException("Unexpected folder name for zip contents: " + unzipFolderName);
+        }
+        return downloadDirectory.resolve(unzipFolderName);
     }
 
     /*
