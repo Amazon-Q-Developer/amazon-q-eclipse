@@ -23,6 +23,7 @@ import software.aws.toolkits.eclipse.amazonq.chat.ChatAsyncResultManager;
 import software.aws.toolkits.eclipse.amazonq.chat.ChatCommunicationManager;
 import software.aws.toolkits.eclipse.amazonq.chat.ChatMessage;
 import software.aws.toolkits.eclipse.amazonq.chat.models.CursorState;
+import software.aws.toolkits.eclipse.amazonq.configuration.DeprecationAcknowledgmentStore;
 import software.aws.toolkits.eclipse.amazonq.configuration.PluginStoreKeys;
 import software.aws.toolkits.eclipse.amazonq.exception.AmazonQPluginException;
 import software.aws.toolkits.eclipse.amazonq.lsp.auth.model.AuthFollowUpType;
@@ -36,9 +37,25 @@ import software.aws.toolkits.eclipse.amazonq.views.model.ParsedCommand;
 
 public class AmazonQChatViewActionHandler implements ViewActionHandler {
     private ChatCommunicationManager chatCommunicationManager;
+    private final ChatPromptAcknowledgmentHandler promptAcknowledgmentHandler;
+    private volatile String chatUiScriptLocation;
 
     public AmazonQChatViewActionHandler(final ChatCommunicationManager chatCommunicationManager) {
+        this(chatCommunicationManager, new ChatPromptAcknowledgmentHandler(
+                Activator.getPluginStore(), DeprecationAcknowledgmentStore.getInstance()));
+    }
+
+    AmazonQChatViewActionHandler(final ChatCommunicationManager chatCommunicationManager,
+            final ChatPromptAcknowledgmentHandler promptAcknowledgmentHandler) {
         this.chatCommunicationManager = chatCommunicationManager;
+        this.promptAcknowledgmentHandler = promptAcknowledgmentHandler;
+    }
+
+    /**
+     * Sets the address the chat page loads the Chat UI script from, which is also the script source its policy lists.
+     */
+    public final void setChatUiScriptLocation(final String chatUiScriptLocation) {
+        this.chatUiScriptLocation = chatUiScriptLocation;
     }
 
     /*
@@ -120,10 +137,7 @@ public class AmazonQChatViewActionHandler implements ViewActionHandler {
                 @SuppressWarnings("unchecked")
                 Map<String, String> options = (Map<String, String>) message.getData();
                 String messageId = options.get("messageId");
-
-                if ("programmerModeCardId".equals(messageId)) {
-                    Activator.getPluginStore().put(PluginStoreKeys.PAIR_PROGRAMMING_ACKNOWLEDGED, "true");
-                }
+                promptAcknowledgmentHandler.acknowledge(messageId);
                 break;
             case GET_SERIALIZED_CHAT:
                 ChatAsyncResultManager.getInstance().setResult(parsedCommand.getRequestId(), message.getData());
@@ -136,8 +150,20 @@ public class AmazonQChatViewActionHandler implements ViewActionHandler {
             case OPEN_SETTINGS:
                 AmazonQPreferencePage.openPreferencePane();
                 break;
+            case CHAT_PAGE_LOAD_REPORT:
+                ChatPageLoadReport.describe(parsedCommand.getParams()).ifPresent(this::logChatPageLoadReport);
+                break;
             default:
                 throw new AmazonQPluginException("Unexpected command received from Amazon Q Chat: " + command.toString());
+        }
+    }
+
+    private void logChatPageLoadReport(final ChatPageLoadReport report) {
+        if (report.level() == ChatPageLoadReport.Level.ERROR) {
+            Activator.getLogger().error(String.format("Amazon Q chat page: %s (Chat UI script and allowed script source: %s)",
+                    report.text(), chatUiScriptLocation));
+        } else {
+            Activator.getLogger().warn("Amazon Q chat page: " + report.text());
         }
     }
 
